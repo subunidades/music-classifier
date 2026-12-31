@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Music Instrument Classifier</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#18202a;--line:#d8dde5;--accent:#2176b5}
+@media(prefers-color-scheme:dark){:root{--bg:#11151b;--card:#1a2029;--text:#e8edf3;--line:#313a47;--accent:#69b3e7}}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:20px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:14px 0}
+h1{font-size:1.4rem}h2{font-size:1rem;margin:0 0 10px}
+button,input,select{font:inherit;margin:4px 8px 4px 0}
+canvas{width:100%;height:140px}
+.row{display:grid;grid-template-columns:minmax(90px,180px) 1fr 52px;gap:8px;align-items:center}
+.bar{height:12px;background:var(--accent);border-radius:3px}
+table{width:100%;border-collapse:collapse}td{border-top:1px solid var(--line);padding:4px}
+</style>
+</head>
+<body>
+<main>
+<h1>Music Genre / Instrument Classifier</h1>
+<section>
+<h2>1. Choose a model and audio</h2>
+<label>Model <select id="kind"><option value="yamnet">YAMNet (sounds and instruments)</option><option value="essentia">Essentia MusiCNN (genres, eras, moods)</option></select></label>
+<label>Record seconds <input type="number" id="dur" value="5" min="1" max="60" style="width:5em"></label><br>
+<input type="file" id="file" accept="audio/*">
+<button id="mic">Record</button>
+<label>Segment length
+<select id="seg"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option></select></label>
+<p id="status" role="status">Pick a file or record. The first run downloads the model, so you need to be online.</p>
+</section>
+<section><h2>2. Spectrogram</h2><canvas id="spec" width="720" height="64"></canvas></section>
+<section><h2>3. Top 10 for the whole clip</h2><div id="bars"></div><button id="save" disabled>Save chart as PNG</button></section>
+<section><h2>4. Top 3 per segment</h2><table id="segs"></table></section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script>var exports = {};</script>
+<script src="https://cdn.jsdelivr.net/npm/essentia.js@0.1.3/dist/essentia-wasm.umd.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/essentia.js@0.1.3/dist/essentia.js-model.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('status').textContent = t;
+let model, labels, names, busy = false, musicnn, extractor, last;
+const MSD = 'rock,pop,alternative,indie,electronic,female vocalists,dance,00s,alternative rock,jazz,beautiful,metal,chillout,male vocalists,classic rock,soul,indie rock,mellow,electronica,80s,folk,90s,chill,instrumental,punk,oldies,blues,hard rock,ambient,acoustic,experimental,female vocalist,guitar,hip-hop,70s,party,country,easy listening,sexy,catchy,funk,electro,heavy metal,progressive rock,60s,rnb,indie pop,sad,house,happy'.split(',');
+const MSD_URL = 'https://raw.githubusercontent.com/MTG/essentia.js/819c00e8f034dc709e3d330ed8ac9ed37dfdb767/examples/demos/autotagging-rt/data/msd-musicnn-1/model.json';
+
+// Returns {scores: one row per window, mel: spectrogram frames}
+async function infer(part, kind) {
+  if (kind === 'yamnet') {
+    const input = tf.tensor1d(part), out = model.predict(input);
+    const r = {scores: await out[0].array(), mel: await out[2].array()};
+    tf.dispose([input, ...out]);
+    return r;
+  }
+  const mel = extractor.computeFrameWise(part, 256).melSpectrum.map(f => Array.from(f));
+  const patches = [];
+  for (let i = 0; i + 187 <= mel.length; i += 93) patches.push(mel.slice(i, i + 187));
+  if (!patches.length)
+    patches.push(Array.from({length: 187}, (_, i) => mel[i] || Array(96).fill(0)));
+  const x = tf.tensor3d(patches), train = tf.scalar(false, 'bool');
+  const y = musicnn.execute({'model/Placeholder': x, 'model/Placeholder_1': train}, 'model/Sigmoid');
+  const scores = await y.array();
+  tf.dispose([x, train, y]);
+  return {scores, mel};
+}
+
+async function load(kind) {
+  if (kind === 'essentia') {
+    musicnn ||= await tf.loadGraphModel(MSD_URL);
+    extractor ||= new EssentiaModel.EssentiaTFInputExtractor(exports.EssentiaWASM, 'musicnn');
+    return;
+  }
+  if (!labels) {
+    const r = await fetch('https://raw.githubusercontent.com/tensorflow/models/master/research/audioset/yamnet/yamnet_class_map.csv');
+    if (!r.ok) throw new Error('Could not download class names');
+    labels = (await r.text()).trim().split('\n').slice(1)
+      .map(l => l.trim().split(',').slice(2).join(',').replace(/^"|"$/g, ''));
+  }
+  model ||= await tf.loadGraphModel('https://tfhub.dev/google/tfjs-model/yamnet/tfjs/1', {fromTFHub: true});
+}
+
+// Mono, 16 kHz, peak-normalized
+async function prepare(blob) {
+  const ctx = new AudioContext();
+  let buf;
+  try { buf = await ctx.decodeAudioData(await blob.arrayBuffer()); }
+  finally { ctx.close(); }
+  const off = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
+  const src = off.createBufferSource();
+  src.buffer = buf; src.connect(off.destination); src.start();
+  const a = (await off.startRendering()).getChannelData(0);
+  const peak = a.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  if (!peak) throw new Error('The audio is silent');
+  return a.map(v => v / peak);
+}
+
+const top = (s, n) => s.map((v, i) => [v, names[i]]).sort((a, b) => b[0] - a[0]).slice(0, n);
+const pct = v => (v * 100).toFixed(1) + '%';
+const time = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  e.textContent = text; if (cls) e.className = cls;
+  return e;
+}
+
+async function classify(audio, kind) {
+  names = kind === 'yamnet' ? labels : MSD;
+  $('save').disabled = true;
+  const step = +$('seg').value * 16000, total = Array(names.length).fill(0), spec = [];
+  let frames = 0;
+  $('segs').replaceChildren(); $('bars').replaceChildren();
+  for (let start = 0; start < audio.length; start += step) {
+    let part = audio.subarray(start, start + step);
+    if (start && part.length < 16000) break;
+    if (part.length < 16000) { const p = new Float32Array(16000); p.set(part); part = p; }
+    say(`Analyzing ${time(start / 16000)} of ${time(audio.length / 16000)}…`);
+    const {scores, mel} = await infer(part, kind);
+    const mean = total.map((_, i) => scores.reduce((t, f) => t + f[i], 0) / scores.length);
+    mean.forEach((v, i) => total[i] += v * scores.length);
+    frames += scores.length;
+    for (const f of mel) spec.push(f);
+    const row = $('segs').insertRow();
+    row.insertCell().textContent = time(start / 16000);
+    row.insertCell().textContent = top(mean, 3).map(([v, l]) => `${l} (${pct(v)})`).join(', ');
+    await tf.nextFrame();
+  }
+  last = top(total.map(v => v / frames), 10);
+  for (const [v, l] of last) {
+    const bar = el('div', '', 'bar'), row = el('div', '', 'row'), cell = el('div', '');
+    bar.style.width = pct(v); cell.append(bar);
+    row.append(el('span', l), cell, el('span', pct(v)));
+    $('bars').append(row);
+  }
+  draw(spec);
+  $('save').disabled = false;
+  say('Done.');
+}
+
+function draw(spec) {
+  const c = $('spec').getContext('2d'), w = 720, h = 64;
+  let lo = Infinity, hi = -Infinity;
+  for (const f of spec) for (const v of f) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  for (let x = 0; x < w; x++) {
+    const f = spec[Math.floor(x * spec.length / w)];
+    for (let y = 0; y < h; y++) {
+      const n = (f[Math.floor(y * f.length / h)] - lo) / (hi - lo || 1);
+      c.fillStyle = `hsl(${260 + n * 160} 90% ${8 + n * 60}%)`;
+      c.fillRect(x, h - 1 - y, 1, 1);
+    }
+  }
+}
+
+async function run(getBlob) {
+  if (busy) return;
+  busy = true; $('mic').disabled = $('file').disabled = true;
+  try {
+    const blob = await getBlob();
+    const kind = $('kind').value;
+    say('Loading model…'); await load(kind);
+    say('Decoding audio…'); await classify(await prepare(blob), kind);
+  } catch (e) {
+    say('Error: ' + e.message);
+  } finally {
+    busy = false; $('mic').disabled = $('file').disabled = false;
+    $('file').value = '';
+  }
+}
+
+async function record() {
+  const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+  try {
+    const rec = new MediaRecorder(stream), chunks = [];
+    rec.ondataavailable = e => chunks.push(e.data);
+    const done = new Promise(r => rec.onstop = r);
+    const secs = Math.min(60, Math.max(1, +$('dur').value || 5));
+    rec.start(); say(`Recording for ${secs} seconds…`);
+    setTimeout(() => rec.stop(), secs * 1000);
+    await done;
+    return new Blob(chunks, {type: rec.mimeType});
+  } finally {
+    stream.getTracks().forEach(t => t.stop());
+  }
+}
+
+$('file').onchange = e => e.target.files[0] && run(async () => e.target.files[0]);
+$('mic').onclick = () => run(record);
+$('save').onclick = () => {
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = 720; c.height = 460;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 720, 460);
+  g.drawImage($('spec'), 0, 0, 720, 160);
+  g.font = '14px sans-serif';
+  last.forEach(([v, l], i) => {
+    const y = 185 + i * 27;
+    g.fillStyle = '#000'; g.fillText(l.slice(0, 28), 10, y + 12); g.fillText(pct(v), 660, y + 12);
+    g.fillStyle = '#2176b5'; g.fillRect(230, y, v * 420, 16);
+  });
+  const a = document.createElement('a');
+  a.href = c.toDataURL(); a.download = 'classifier_results.png'; a.click();
+};
+</script>
+</body>
+</html>
