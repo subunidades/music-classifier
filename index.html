@@ -25,11 +25,11 @@ table{width:100%;border-collapse:collapse}td{border-top:1px solid var(--line);pa
 <h2>1. Choose a model and audio</h2>
 <label>Model <select id="kind"><option value="yamnet">YAMNet (sounds and instruments)</option><option value="essentia">Essentia MusiCNN (genres, eras, moods)</option></select></label>
 <label>Record seconds <input type="number" id="dur" value="5" min="1" max="60" style="width:5em"></label><br>
-<input type="file" id="file" accept="audio/*">
+<input type="file" id="file">
 <button id="mic">Record</button>
 <label>Segment length
 <select id="seg"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option></select></label>
-<p id="status" role="status">Pick a file or record. The first run downloads the model, so you need to be online.</p>
+<p id="status" role="status">The app is not running yet. Open this page in Safari or Chrome, not in a file preview.</p>
 </section>
 <section><h2>2. Spectrogram</h2><canvas id="spec" width="720" height="64"></canvas></section>
 <section><h2>3. Top 10 for the whole clip</h2><div id="bars"></div><button id="save" disabled>Save chart as PNG</button></section>
@@ -187,6 +187,13 @@ async function record() {
   }
 }
 
+say('Ready. Choose an audio file, drop one on the page, or record.');
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => {
+  e.preventDefault();
+  const f = e.dataTransfer.files[0];
+  if (f) run(async () => f);
+});
 $('file').onchange = e => e.target.files[0] && run(async () => e.target.files[0]);
 $('mic').onclick = () => run(record);
 $('save').onclick = () => {
