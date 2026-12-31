@@ -5,24 +5,33 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Music Instrument Classifier</title>
 <style>
-:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#18202a;--line:#d8dde5;--accent:#2176b5}
-@media(prefers-color-scheme:dark){:root{--bg:#11151b;--card:#1a2029;--text:#e8edf3;--line:#313a47;--accent:#69b3e7}}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
-main{max-width:760px;margin:auto;padding:20px}
-section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:14px 0}
-h1{font-size:1.4rem}h2{font-size:1rem;margin:0 0 10px}
-button,input,select{font:inherit;margin:4px 8px 4px 0;max-width:100%}
-canvas{width:100%;height:140px}
-.row{display:grid;grid-template-columns:minmax(90px,180px) 1fr 52px;gap:8px;align-items:center}
-.bar{height:12px;background:var(--accent);border-radius:3px}
-table{width:100%;border-collapse:collapse}td{border-top:1px solid var(--line);padding:4px}
+:root{color-scheme:light dark;--paper:#fbfaf7;--ink:#222;--line:#d6d2c8;--accent:#4a5d75}
+@media(prefers-color-scheme:dark){:root{--paper:#181817;--ink:#e6e3dc;--line:#3d3c38;--accent:#9db0c8}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.6 Georgia,"Times New Roman",serif}
+main{max-width:720px;margin:auto;padding:32px 20px}
+h1{margin:0 0 8px;font-size:1.8rem;font-weight:400}
+section{border-top:1px solid var(--line);margin-top:24px;padding-top:16px}
+h2{margin:0 0 12px;font-size:1.15rem;font-weight:400}
+button,input,select{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:3px;padding:6px 12px;margin:4px 10px 4px 0;max-width:100%}
+select option{background:var(--paper)}
+::file-selector-button{font:inherit;color:var(--ink);background:transparent;border:0;border-right:1px solid var(--line);margin-right:10px}
+button{cursor:pointer}button:hover:enabled{border-color:var(--accent)}
+button:disabled,input:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#status{font-style:italic}
+canvas{display:block;width:100%;height:140px;background:#222}
+.row{display:grid;grid-template-columns:minmax(90px,190px) 1fr 56px;gap:10px;align-items:center}
+.bar{height:8px;background:var(--accent)}
+table{width:100%;border-collapse:collapse}td{border-top:1px solid var(--line);padding:6px 4px}
+td:first-child{width:4em;vertical-align:top}
 </style>
 </head>
 <body>
 <main>
 <h1>Music Genre / Instrument Classifier</h1>
 <section>
-<h2>1. Choose a model and audio</h2>
+<h2>Choose a model and audio</h2>
 <label>Model <select id="kind"><option value="yamnet">YAMNet (sounds and instruments)</option><option value="essentia">Essentia MusiCNN (genres, eras, moods)</option></select></label>
 <label>Record seconds <input type="number" id="dur" value="5" min="1" max="60" style="width:5em"></label><br>
 <input type="file" id="file">
@@ -31,9 +40,9 @@ table{width:100%;border-collapse:collapse}td{border-top:1px solid var(--line);pa
 <select id="seg"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option></select></label>
 <p id="status" role="status">The app is not running yet. Open this page in Safari or Chrome, not in a file preview.</p>
 </section>
-<section><h2>2. Spectrogram</h2><canvas id="spec" width="720" height="64"></canvas></section>
-<section><h2>3. Top 10 for the whole clip</h2><div id="bars"></div><button id="save" disabled>Save chart as PNG</button></section>
-<section><h2>4. Top 3 per segment</h2><table id="segs"></table></section>
+<section><h2>Spectrogram</h2><canvas id="spec" width="720" height="64"></canvas></section>
+<section><h2>Top 10 for the whole clip</h2><div id="bars"></div><button id="save" disabled>Save chart as PNG</button></section>
+<section><h2>Top 3 per segment</h2><table id="segs"></table></section>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <script>var exports = {};</script>
@@ -143,13 +152,16 @@ async function classify(audio, kind) {
 
 function draw(spec) {
   const c = $('spec').getContext('2d'), w = 720, h = 64;
+  const ramp = [[34,34,34], [74,93,117], [157,176,200], [251,250,247]];
   let lo = Infinity, hi = -Infinity;
   for (const f of spec) for (const v of f) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
   for (let x = 0; x < w; x++) {
     const f = spec[Math.floor(x * spec.length / w)];
     for (let y = 0; y < h; y++) {
       const n = (f[Math.floor(y * f.length / h)] - lo) / (hi - lo || 1);
-      c.fillStyle = `hsl(${260 + n * 160} 90% ${8 + n * 60}%)`;
+      const k = Math.min(2.999, Math.max(0, n * 3)), j = Math.floor(k);
+      const a = ramp[j], b = ramp[j + 1];
+      c.fillStyle = `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * (k - j)))})`;
       c.fillRect(x, h - 1 - y, 1, 1);
     }
   }
@@ -199,13 +211,13 @@ $('mic').onclick = () => run(record);
 $('save').onclick = () => {
   const c = document.createElement('canvas'), g = c.getContext('2d');
   c.width = 720; c.height = 460;
-  g.fillStyle = '#fff'; g.fillRect(0, 0, 720, 460);
+  g.fillStyle = '#fbfaf7'; g.fillRect(0, 0, 720, 460);
   g.drawImage($('spec'), 0, 0, 720, 160);
-  g.font = '14px sans-serif';
+  g.font = '14px Georgia, serif';
   last.forEach(([v, l], i) => {
     const y = 185 + i * 27;
-    g.fillStyle = '#000'; g.fillText(l.slice(0, 28), 10, y + 12); g.fillText(pct(v), 660, y + 12);
-    g.fillStyle = '#2176b5'; g.fillRect(230, y, v * 420, 16);
+    g.fillStyle = '#222'; g.fillText(l.slice(0, 28), 10, y + 12); g.fillText(pct(v), 660, y + 12);
+    g.fillStyle = '#4a5d75'; g.fillRect(230, y, v * 420, 16);
   });
   const a = document.createElement('a');
   a.href = c.toDataURL(); a.download = 'classifier_results.png'; a.click();
